@@ -87,8 +87,10 @@
       ]
     },
     "features": [
-      "features/nextcloud.feature"
-    ]
+      "features/nextcloud.feature",
+      "features/nextcloud-runtimes.feature"
+    ],
+    "featuresSite": "cmd-nextcloud-project.sh ci-nextcloud --install --add-users --runtime docker"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

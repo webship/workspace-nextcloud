@@ -10,6 +10,8 @@ listed in the workspace folder of its kind.
 The workspace is container-based (DDEV by default): a Nextcloud site is a row like any other, so the row menus the
 core draws (start, stop, launch, clone, remove, tests) work on it unchanged, but for its accounts: its row has no
 Users menu, and the test users items of its Tests menu are not for it. See [The default accounts](#the-default-accounts).
+A site is built on DDEV by default, and with `--runtime` on Docker Compose, Podman, Kubernetes, Lando or Docksal: see
+[Runtimes](#runtimes).
 
 It is made from the reference platform plugin, `@webship.co/workspace-wordpress`, and runs its server the way the
 Moodle plugin runs its learning site: a project of DDEV type `php`, the release package unpacked by the build and
@@ -76,6 +78,7 @@ and checked, unpacked and installed in the web container. The plugin asks for no
 | `ai/prompts/nextcloud-build-and-test.md`, `nextcloud-scenarios-for-an-area.md` | Two prompts: whole launch commands for a new session |
 | `src/index.ts` | `register(api)`: what the assistant is told about Nextcloud here |
 | `features/nextcloud.feature` | Scenarios for the dashboard's own browser suite |
+| `features/nextcloud-runtimes.feature` | A site on Docker Compose, Podman and Kubernetes, on the dashboard (each scenario needs a running site of that runtime) |
 
 The `workspacePlugin` block in `package.json` is the manifest the installer reads.
 
@@ -87,7 +90,7 @@ command-line installer. The plugin keeps the shape of the reference and changes 
 | | WordPress (the reference) | Nextcloud |
 | --- | --- | --- |
 | Project | `--project-type=wordpress`, nginx and PHP | `--project-type=php --docroot=nextcloud --webserver-type=apache-fpm`: Apache, so the release's own `.htaccess` rules give short addresses (`/apps/files`, not `/index.php/apps/files`); PHP 8.4 (the release takes 8.3 to 8.5) with APCu on the command line too |
-| Recognised by | The DDEV project type | The file `.ddev/config.nextcloud.yaml` (with the release, and the daemon that runs the background jobs) |
+| Recognised by | The DDEV project type | On DDEV the file `.ddev/config.nextcloud.yaml` (with the release, and the daemon that runs the background jobs); on another runtime its claim, `platform: nextcloud` in the `x-webship` block |
 | Getting the code | `wp core download` | The release tarball from download.nextcloud.com at `--nextcloud-version` (35.0.3 by default, or a major line for its newest release), its SHA-256 sum checked against the one the server publishes, unpacked in `nextcloud/`; the data folder `data/` sits beside it, outside the docroot |
 | Install | `wp core install` | `--install`: `occ maintenance:install` on the project's database with the workspace account as the administrator, then the settings for testing (below) |
 | Database | The container tool's | The same (MariaDB) |
@@ -108,6 +111,28 @@ five password reset mails in thirty minutes).
 No public domain, no hosted service and no account anywhere: the site answers at `https://<name>.ddev.site` through
 the container tool's router.
 
+## Runtimes
+
+The commands are the same on every runtime: the builder speaks DDEV's verbs, and on another runtime the core's layer
+(webship/workspace#694, with `rt_php_ini` and `rt_daemon` of #825) gives each verb its meaning there, with its php
+stack: Apache, PHP, MariaDB (`db`/`db`/`db` on the host `db`) and Mailpit. On DDEV the build is what it was, command
+for command. Off DDEV:
+
+| | DDEV | Docker Compose, Podman, Kubernetes, Lando, Docksal |
+| --- | --- | --- |
+| The address | `https://<name>.ddev.site` | The runtime's (`rt_url`): `http://127.0.0.1:<port>`, a node's address on Kubernetes, `http://<name>.docksal.site`; `trusted_domains` and `overwrite.cli.url` say it, and `overwriteprotocol` is not set (plain http) |
+| The mail | `127.0.0.1:1025`, read at `:8026` | The stack's Mailpit on the host `mail`, port 1025; its mailbox at `rt_mail_url` |
+| PHP settings | `.ddev/php/nextcloud.ini` | The same settings through `rt_php_ini nextcloud` |
+| Background jobs | A `web_extra_daemons` entry | `.webship/nextcloud-cron.sh` through `rt_daemon nextcloud-cron`, run from the project's root |
+| The project in the web container | `/var/www/html` | The same; `/app` on Lando, `/var/www` on Docksal (the site script is told) |
+| Local memory cache | APCu | APCu where the web container's PHP has it; without it the site runs with none, and the configure step says so |
+
+| Runtime | Proven with this builder |
+| --- | --- |
+| DDEV (the default) | Yes |
+| Docker Compose (`--runtime docker`) | The plugin's CI builds a site on it (`featuresSite`, with `--install --add-users`) and runs `features/nextcloud-runtimes.feature` against it on the dashboard |
+| Podman, Kubernetes, Lando, Docksal | Taken by the builder; not yet run with it |
+
 ## The commands
 
 Run them from a sites folder. `--help` is safe on both.
@@ -125,9 +150,11 @@ bash cmd-nextcloud-project.sh myfiles --install --add-users
 | `--add-users` | With `--install`: add the default accounts |
 | `--nextcloud-version <v>` | The release: `35.0.3` by default, or a major line (`34`) for its newest release |
 | `--php-version <v>` | The PHP of the web container: `8.4` by default (`8.3` and `8.5` too) |
+| `--runtime ddev\|docker\|podman\|kubernetes\|lando\|docksal` | The container runtime to build on (default: DDEV, or `container.runtime` of `settings.yml`); see [Runtimes](#runtimes) |
 | `--launch` | Open the site when it is ready |
 
-The site answers at `https://myfiles.ddev.site` and the mail catcher at `https://myfiles.ddev.site:8026`. Without
+On DDEV the site answers at `https://myfiles.ddev.site` and the mail catcher at `https://myfiles.ddev.site:8026`;
+on another runtime at the runtime's own addresses, which the build prints. Without
 `--install` the release is unpacked but not installed: the site shows its installer. A project of the same name is
 deleted first, with its database.
 
@@ -261,5 +288,8 @@ npm run lint
 npm test        # the manifest, the commands, the AI items, the functions against a scaffolded project
 ```
 
-CI runs the same on Node.js 24 and 26, parses every shell script, and runs the plugin's `features/nextcloud.feature`
-against a dashboard with this plugin installed (`webship/workspace/.github/workflows/plugin-browser-suite.yml`).
+CI runs the same on Node.js 24 and 26, parses every shell script, and runs the plugin's features against a dashboard
+with this plugin installed (`webship/workspace/.github/workflows/plugin-browser-suite.yml`). The job first builds the
+site the manifest names (`featuresSite`: `cmd-nextcloud-project.sh ci-nextcloud --install --add-users --runtime docker`),
+so the scenarios of `features/nextcloud-runtimes.feature` tagged `@needs-runtime-docker` drive a real Nextcloud site
+on Docker Compose.

@@ -15,7 +15,7 @@
 
 import type { PluginApi } from '@webship.co/workspace-plugin-api';
 
-/** The plugin's name. A Nextcloud site is a DDEV project of type php: the plugin knows it by .ddev/config.nextcloud.yaml. */
+/** The plugin's name. A Nextcloud site is a project of type php: the plugin knows it by .ddev/config.nextcloud.yaml on DDEV, by its claim (platform: nextcloud) elsewhere. */
 export const PLATFORM = 'nextcloud';
 
 /** The commands the installer places in every sites folder. */
@@ -38,8 +38,8 @@ export function assistantContext(): string {
   return [
     'Nextcloud (a plugin, @webship.co/workspace-nextcloud): a file and collaboration server is built with',
     '`bash cmd-nextcloud-project.sh <name> --install --add-users` from a sites folder (dev, test, sandboxes, demos):',
-    'a DDEV project of type php served by Apache, the release tarball from download.nextcloud.com (its SHA-256 sum checked) unpacked in nextcloud/ (the docroot) with its data folder data/ beside it,',
-    'installed with its own installer (occ maintenance:install) on the project\'s database, at https://<name>.ddev.site, its mail to the project\'s mail catcher (https://<name>.ddev.site:8026), background jobs by cron;',
+    'a project of type php served by Apache (on DDEV by default, or with `--runtime docker|podman|kubernetes|lando|docksal` on another container runtime), the release tarball from download.nextcloud.com (its SHA-256 sum checked) unpacked in nextcloud/ (the docroot) with its data folder data/ beside it,',
+    'installed with its own installer (occ maintenance:install) on the project\'s database, at https://<name>.ddev.site on DDEV (the runtime\'s own address elsewhere, which the build prints), its mail to the project\'s mail catcher, background jobs by cron;',
     '`--install` makes the workspace account the administrator and sets the site up for testing (only the apps the release bundles, no app store, no first-run wizard, new accounts with no files, no connection to the internet),',
     '`--add-users` adds the default accounts (administrator, in the admin group; editor; user), `--nextcloud-version` takes a release (35.0.3 by default, or a major line such as 34), `--php-version` the PHP of the container.',
     '`bash cmd-tools-nextcloud-occ.sh <name>` says what the server is; `--occ "<command>"` runs the server\'s own command-line tool (occ) in the web container,',

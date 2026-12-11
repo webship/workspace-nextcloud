@@ -10,7 +10,10 @@
 #   VERSION                      (download) the release to fetch: 35.0.3, or a line (35) for its newest release
 #   ADMIN_USER, ADMIN_PASSWORD   (install) the administrator the installer makes
 #   ADMIN_EMAIL                  (install) its email address
-#   HOST                         (configure) the host name of the site: <project>.ddev.site
+#   HOST                         (configure) the host name of the site: <project>.ddev.site on DDEV
+#   URL                          (configure) the site's address, off DDEV (http://127.0.0.1:<port>, a node's address,
+#                                Docksal's host name); without it the address is https://HOST
+#   MAIL_HOST                    (configure) the SMTP host of the mail catcher: 127.0.0.1 (DDEV's), `mail` off DDEV
 #   ACCOUNTS                     (accounts) the accounts, one per line: username|email|password|display name|groups
 #                                (groups: names separated by commas, or nothing)
 #   USERNAMES                    (cancel, empty, list) the usernames of the accounts, one per line
@@ -33,7 +36,10 @@
 #   occ        run one occ command (OCC_ARGS) and print what it prints
 set -uo pipefail
 
-ROOT=/var/www/html
+# The project's folder in the web container: DDEV's, unless the caller says (SITE_ROOT: /app on Lando, /var/www on
+# Docksal).
+ROOT="${SITE_ROOT:-/var/www/html}"
+export NEXTCLOUD_SERVER="$ROOT/nextcloud"
 SERVER="$ROOT/nextcloud"
 DATA="$ROOT/data"
 
@@ -76,7 +82,12 @@ for verb in ${SITE_VERBS:-}; do
         exit 1
       fi
       rm -rf "$SERVER" && mkdir -p "$SERVER" "$DATA" || exit 1
-      tar -xjf "$tmp/$file" -C "$ROOT" || { rm -rf "$tmp"; exit 1; }
+      # tar -j wants a bzip2 command: the php stack's image of the other runtimes has bunzip2 only.
+      if command -v bzip2 > /dev/null; then
+        tar -xjf "$tmp/$file" -C "$ROOT" || { rm -rf "$tmp"; exit 1; }
+      else
+        bunzip2 -c "$tmp/$file" | tar -xf - -C "$ROOT" || { rm -rf "$tmp"; exit 1; }
+      fi
       rm -rf "$tmp"
       echo "Unpacked $(sed -n "s/^\$OC_VersionString = '\(.*\)';/\1/p" "$SERVER/version.php") in nextcloud/."
       ;;
@@ -94,16 +105,26 @@ for verb in ${SITE_VERBS:-}; do
       ;;
     configure)
       host="$(value HOST)"
+      url="$(value URL)"
+      [ -n "$url" ] || url="https://$host"
+      mail_host="$(value MAIL_HOST)"
       set_system() { occ config:system:set "$@" > /dev/null || { echo "occ config:system:set $1 failed." >&2; exit 1; }; }
-      # The address of the site, behind the router of the container tool, which serves it over https.
+      # The address of the site: on DDEV behind the router, which serves it over https; elsewhere the runtime's.
       set_system trusted_domains 1 --value="$host"
-      set_system overwrite.cli.url --value="https://$host"
-      set_system overwriteprotocol --value=https
+      set_system overwrite.cli.url --value="$url"
+      case "$url" in
+        https://*) set_system overwriteprotocol --value=https ;;
+        *) occ config:system:delete overwriteprotocol > /dev/null 2>&1 || true ;;
+      esac
       # Short addresses (/apps/files, not /index.php/apps/files): the web server's rewrite rules.
       set_system htaccess.RewriteBase --value=/
       occ maintenance:update:htaccess > /dev/null
-      # A local memory cache (APCu), on the command line too.
-      set_system memcache.local --value='\OC\Memcache\APCu'
+      # A local memory cache (APCu), on the command line too, where the web container's PHP has it (DDEV's does).
+      if php -r 'exit(extension_loaded("apcu") ? 0 : 1);'; then
+        set_system memcache.local --value='\OC\Memcache\APCu'
+      else
+        echo "No APCu in this PHP: the site runs without a local memory cache."
+      fi
       # No app store and no connection to the internet: only the apps the release bundles, no call to any
       # outside service (updates, news, the lookup server).
       set_system appstoreenabled --value=false --type=boolean
@@ -119,7 +140,7 @@ for verb in ${SITE_VERBS:-}; do
       set_system ratelimit.protection.enabled --value=false --type=boolean
       # The mail of the site goes to the project's mail catcher.
       set_system mail_smtpmode --value=smtp
-      set_system mail_smtphost --value=127.0.0.1
+      set_system mail_smtphost --value="${mail_host:-127.0.0.1}"
       set_system mail_smtpport --value=1025 --type=integer
       set_system mail_from_address --value=noreply
       set_system mail_domain --value=example.com
@@ -129,7 +150,7 @@ for verb in ${SITE_VERBS:-}; do
       occ background:cron > /dev/null
       # No first-run wizard.
       occ app:disable firstrunwizard > /dev/null 2>&1 || true
-      echo "Configured for https://$host."
+      echo "Configured for $url."
       ;;
     accounts)
       while IFS='|' read -r name email password display groups; do
@@ -143,7 +164,7 @@ for verb in ${SITE_VERBS:-}; do
         # The display name and the email through the server's own API: occ has no command that changes the display name of an
         # existing account, and `occ user:profile <name> email` sets only the profile's copy of the address.
         if ! NAME="$name" DISPLAY_NAME="$display" EMAIL="$email" php -r '
-          require "/var/www/html/nextcloud/lib/base.php";
+          require getenv("NEXTCLOUD_SERVER") . "/lib/base.php";
           $user = \OCP\Server::get(\OCP\IUserManager::class)->get(getenv("NAME"));
           if ($user === null) { exit(1); }
           $user->setDisplayName(getenv("DISPLAY_NAME"));
@@ -178,7 +199,7 @@ for verb in ${SITE_VERBS:-}; do
         [ -z "$name" ] && continue
         exists "$name" || continue
         NAME="$name" php -r '
-          require "/var/www/html/nextcloud/lib/base.php";
+          require getenv("NEXTCLOUD_SERVER") . "/lib/base.php";
           $folder = \OCP\Server::get(\OCP\Files\IRootFolder::class)->getUserFolder(getenv("NAME"));
           foreach ($folder->getDirectoryListing() as $node) { $node->delete(); }' || { echo "The files of $name could not be deleted." >&2; exit 1; }
         occ trashbin:cleanup "$name" > /dev/null 2>&1
