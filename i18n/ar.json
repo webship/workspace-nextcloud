@@ -1,0 +1,11 @@
+{
+  "--install --add-users` from a sites folder (dev, test, sandboxes, demos):": "--install --add-users` من مجلد مواقع (dev وtest وsandboxes وdemos):",
+  "\"` runs the server's own command-line tool (occ) in the web container,": "\"` يشغّل أداة سطر الأوامر الخاصة بالخادم (occ) في حاوية الويب،",
+  "` says what the server is; `--occ \"": "` يذكر ما هو الخادم؛ و`--occ \"",
+  "` sets up webship-js with the Nextcloud step pack; `--run` runs the suite.": "` يُعدّ webship-js مع حزمة خطوات Nextcloud؛ و`--run` يشغّل مجموعة الاختبارات.",
+  "`bash cmd-nextcloud-project.sh": "`bash cmd-nextcloud-project.sh",
+  "`bash cmd-tools-nextcloud-occ.sh": "`bash cmd-tools-nextcloud-occ.sh",
+  "`bash cmd-tools-testing.sh": "`bash cmd-tools-testing.sh",
+  "installed with its own installer (occ maintenance:install) on the project's database, at https://": "مثبّتًا بمثبّته الخاص (occ maintenance:install) على قاعدة بيانات المشروع، على https://",
+  "Nextcloud": "Nextcloud"
+}
