@@ -297,7 +297,8 @@ function nextcloud_build() {
       users=() ;
     fi
     echo "${doc_name} ${PROJECT_NAME} has been installed: Nextcloud $(nextcloud_version)." ;
-    echo "The site: ${base_url} · its mail: $(nextcloud_mail_url) · its administrator: ${account_name}" ;
+    local mail_url ; mail_url="$(nextcloud_mail_url)" ;
+    echo "The site: ${base_url}${mail_url:+ · its mail: ${mail_url}} · its administrator: ${account_name}" ;
   else
     echo "${doc_name} ${PROJECT_NAME} is ready, not installed: Nextcloud $(nextcloud_version) at ${base_url} shows its installer." ;
     echo "Build it again with --install (and --add-users) to install it with the workspace account as its administrator." ;
@@ -389,7 +390,8 @@ function nextcloud_occ_tool() {
   else
     echo "${doc_name}/${PROJECT_NAME}: Nextcloud $(nextcloud_version)" ;
     echo "  the site:  $(nextcloud_url)" ;
-    echo "  its mail:  $(nextcloud_mail_url)" ;
+    local mail_url ; mail_url="$(nextcloud_mail_url)" ;
+    [ -n "${mail_url}" ] && echo "  its mail:  ${mail_url}" ;
     echo "  its administrator: ${account_name}" ;
     echo "" ;
     local USERNAMES ;

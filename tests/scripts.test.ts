@@ -302,6 +302,12 @@ for (const [rt, url, mail, root] of [
   });
 }
 
+test('a runtime whose layer gives no mailbox address prints none, rather than an empty one', () => {
+  const b = build({ layer: layer('docker', 'http://127.0.0.1:43210', ''), env: { RUNTIME: 'docker' } });
+  assert.strictEqual(b.r.status, 0, b.r.stderr + b.r.stdout);
+  assert.match(b.r.stdout, /^The site: http:\/\/127\.0\.0\.1:43210 · its administrator: owner1$/m);
+});
+
 test('--runtime on a core without the runtime layer is refused, and nothing is started', () => {
   const b = build({ env: { RUNTIME: 'docker' } });
   assert.strictEqual(b.r.status, 1);
