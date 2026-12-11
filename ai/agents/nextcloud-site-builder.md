@@ -31,9 +31,11 @@ bash cmd-nextcloud-project.sh myfiles --install --add-users
 
 The server is the release tarball from download.nextcloud.com (its SHA-256 sum checked in the web container),
 unpacked in `nextcloud/`, the docroot of a PHP project served by Apache with the release's own rewrite rules, with
-its data folder `data/` beside it, outside the docroot. It answers at `https://myfiles.ddev.site`; its mail goes to
-the project's mail catcher (`https://myfiles.ddev.site:8026`), and a daemon of the web container runs its background
-jobs (cron.php every five minutes). A build takes a few minutes (the tarball is about 240 MB). Check the free memory
+its data folder `data/` beside it, outside the docroot. On DDEV it answers at `https://myfiles.ddev.site`; its mail goes
+to the project's mail catcher (`https://myfiles.ddev.site:8026`), and a daemon of the web container runs its background
+jobs (cron.php every five minutes). With `--runtime docker|podman|kubernetes|lando|docksal` it is built on that runtime
+instead, at the runtime's own address (the build prints it, with the mailbox); read the README's Runtimes section for
+which runtimes were run with the builder. A build takes a few minutes (the tarball is about 240 MB). Check the free memory
 and disk first (`free -g`, `df -h`) and build one site at a time.
 
 | Flag | What it does |

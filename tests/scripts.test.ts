@@ -231,3 +231,137 @@ test('the first feature names no platform in a step, and no password', () => {
   assert.doesNotMatch(feature, /dD\.123123ddd/);
   assert.doesNotMatch(feature, /try to create the account|Add new account/i, 'a first feature makes no account');
 });
+
+// #6: the runtimes. A build of site1 with `ddev` recorded (and what it reads), the core's helpers stubbed by `layer`.
+function build(opts: { layer?: string; env?: Record<string, string> } = {}) {
+  const p = project('nextcloud');
+  fs.rmSync(p.dir, { recursive: true, force: true });
+  const log = path.join(p.root, 'ddev.log');
+  const stub = 'trim_project_name() { :; } ; drop_database() { :; } ; ddev_up() { ddev "$@" < /dev/null ; } ; ddev_nodejs_version() { echo 24 ; } ;';
+  const r = bash(`${stub}\n${opts.layer || ''}\nPROJECT_NAME=site1 ; INSTALL=yes ; nextcloud_build`, { WORKSPACE_ROOT: p.root, WORKSPACE_SCRIPTS: p.scripts, doc_name: 'dev', DDEV_LOG: log, ...OWNER, ...(opts.env || {}) });
+  return { r, p, log, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '' };
+}
+
+/** The core's runtime layer as far as the builder asks it; each helper writes what it was asked into the log. */
+const layer = (rt: string, url: string, mail: string) => [
+  `runtime_of() { echo ${rt} ; }`,
+  `rt_url() { echo ${url} ; }`,
+  `rt_mail_url() { echo ${mail} ; }`,
+  'rt_claim() { echo "rt_claim $1" >> "$DDEV_LOG" ; }',
+  'rt_php_ini() { echo "rt_php_ini $1" >> "$DDEV_LOG" ; sed "s/^/  ini: /" >> "$DDEV_LOG" ; }',
+  'rt_daemon() { echo "rt_daemon $1 $2" >> "$DDEV_LOG" ; }',
+].join(' ; ');
+
+/** Only the command lines of a recording, without what each read on its input. */
+const commands = (calls: string) => calls.split('\n').filter((l) => l && !l.startsWith('  ')).join('\n');
+
+test('on DDEV the build runs the same commands with the runtime layer as without it, and writes DDEV\'s files', () => {
+  const without = build();
+  const withLayer = build({ layer: layer('ddev', 'https://site1.ddev.site', 'https://site1.ddev.site:8026') });
+  for (const b of [without, withLayer]) {
+    assert.strictEqual(b.r.status, 0, b.r.stderr + b.r.stdout);
+    assert.ok(fs.existsSync(path.join(b.p.root, 'dev', 'site1', '.ddev', 'config.nextcloud.yaml')));
+    assert.doesNotMatch(b.calls, /rt_claim|rt_php_ini|rt_daemon/);
+    assert.match(b.r.stdout, /The site: https:\/\/site1\.ddev\.site · its mail: https:\/\/site1\.ddev\.site:8026 /);
+    const payload = payloadOf(b.calls, 'install configure');
+    assert.strictEqual(payload.HOST, 'site1.ddev.site');
+    assert.ok(!('URL' in payload) && !('MAIL_HOST' in payload), 'DDEV\'s configure is what it was');
+  }
+  assert.strictEqual(commands(withLayer.calls), commands(without.calls), 'the same ddev commands, to the letter');
+});
+
+for (const [rt, url, mail, root] of [
+  ['docker', 'http://127.0.0.1:43210', 'http://127.0.0.1:43211', ''],
+  ['kubernetes', 'http://172.18.0.2:30080', 'http://172.18.0.2:30081', ''],
+  ['lando', 'http://127.0.0.1:43212', 'http://127.0.0.1:43213', '/app'],
+  ['docksal', 'http://site1.docksal.site', 'http://mail.site1.docksal.site', '/var/www'],
+]) {
+  test(`on ${rt} the site is claimed, its settings and jobs go through the layer, and it is installed at the runtime's address`, () => {
+    const b = build({ layer: layer(rt, url, mail), env: { RUNTIME: rt } });
+    assert.strictEqual(b.r.status, 0, b.r.stderr + b.r.stdout);
+    assert.ok(!fs.existsSync(path.join(b.p.root, 'dev', 'site1', '.ddev')), 'no .ddev folder: it would make the project a DDEV one');
+    assert.match(b.calls, /^rt_claim nextcloud$/m);
+    assert.match(b.calls, /^rt_php_ini nextcloud\n(  ini: .*\n)*  ini: apc\.enable_cli = 1$/m);
+    assert.match(b.calls, /^rt_daemon nextcloud-cron bash \.webship\/nextcloud-cron\.sh$/m);
+    const cron = fs.readFileSync(path.join(b.p.root, 'dev', 'site1', '.webship', 'nextcloud-cron.sh'), 'utf8');
+    assert.match(cron, /php -f nextcloud\/cron\.php/, 'the jobs find the server from the project\'s root, wherever the runtime keeps it');
+    assert.doesNotMatch(cron, /\/var\/www\/html/);
+    assert.ok(b.calls.indexOf('ddev config') < b.calls.indexOf('rt_claim'), 'after the runtime\'s files are written');
+    const prefix = root ? `SITE_ROOT='${root}' ` : '';
+    assert.match(b.calls, new RegExp(`^ddev exec ${prefix}SITE_VERBS='install configure' bash -s$`, 'm'), 'the site script is told where the project is');
+    const lines = b.calls.split('\n');
+    const at = lines.findIndex((l) => l.endsWith("SITE_VERBS='install configure' bash -s"));
+    const m = lines[at + 1].match(/SITE_PAYLOAD='([^']+)'/);
+    const payload: Record<string, string> = {};
+    for (const line of Buffer.from(m![1], 'base64').toString('utf8').split('\n').filter(Boolean)) payload[line.slice(0, line.indexOf('='))] = Buffer.from(line.slice(line.indexOf('=') + 1), 'base64').toString('utf8');
+    assert.strictEqual(payload.URL, url);
+    assert.strictEqual(payload.HOST, new URL(url).hostname);
+    assert.strictEqual(payload.MAIL_HOST, 'mail');
+    assert.match(b.r.stdout, new RegExp(`The site: ${url.replace(/[.:/]/g, '\\$&')} · its mail: ${mail.replace(/[.:/]/g, '\\$&')} `));
+    assert.doesNotMatch(b.r.stdout, /ddev\.site/, 'no message names a DDEV address');
+  });
+}
+
+test('--runtime on a core without the runtime layer is refused, and nothing is started', () => {
+  const b = build({ env: { RUNTIME: 'docker' } });
+  assert.strictEqual(b.r.status, 1);
+  assert.match(b.r.stdout, /--runtime docker needs a Webship Workspace with the container runtimes/);
+  assert.strictEqual(b.calls, '');
+});
+
+test('a core whose layer has no rt_php_ini or rt_daemon is refused off DDEV, before anything is made', () => {
+  const b = build({ layer: 'runtime_of() { echo docker ; } ; rt_url() { echo http://127.0.0.1:1 ; } ; rt_claim() { :; }', env: { RUNTIME: 'docker' } });
+  assert.strictEqual(b.r.status, 1);
+  assert.match(b.r.stdout, /needs a Webship Workspace whose runtime layer has rt_php_ini and rt_daemon/);
+  assert.strictEqual(b.calls, '');
+});
+
+test('a site of the plugin is known by the core\'s rt_is_platform where the core has it, else by DDEV\'s file', () => {
+  let r = bash('rt_is_platform() { echo "asked $*" ; return 0 ; } ; nextcloud_is_project /x/site1');
+  assert.strictEqual(r.status, 0);
+  assert.strictEqual(r.stdout.trim(), 'asked /x/site1 nextcloud');
+  r = bash('rt_is_platform() { return 1 ; } ; nextcloud_is_project /x/site1');
+  assert.strictEqual(r.status, 1);
+  const p = project('nextcloud');
+  assert.strictEqual(bash(`nextcloud_is_project ${p.dir}`).status, 0);
+});
+
+test('the site script finds the server where the caller says, sets https only for an https address, and APCu only where PHP has it', () => {
+  const site = fs.readFileSync(path.join(PKG, 'scripts', 'nextcloud-site.sh'), 'utf8');
+  assert.match(site, /^ROOT="\$\{SITE_ROOT:-\/var\/www\/html\}"$/m);
+  assert.doesNotMatch(site, /require "\/var\/www\/html/, 'no path of DDEV\'s in the PHP the script runs');
+  assert.match(site, /https:\/\/\*\) set_system overwriteprotocol --value=https/);
+  assert.match(site, /extension_loaded\("apcu"\)/);
+  assert.match(site, /mail_smtphost --value="\$\{mail_host:-127\.0\.0\.1\}"/);
+  const args = fs.readFileSync(path.join(PKG, 'scripts', 'args', 'arg-nextcloud.sh'), 'utf8');
+  assert.match(args, /choices=\['ddev', 'docker', 'podman', 'kubernetes', 'lando', 'docksal'\]/);
+});
+
+test('configure, run for real with a stand-in php: an http address drops overwriteprotocol, the mail goes to the host given, no APCu is skipped', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nextcloud-site-'));
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  const log = path.join(dir, 'php.log');
+  // php -r '...apcu...' answers "not loaded"; every occ call is recorded.
+  fs.writeFileSync(path.join(bin, 'php'), `#!/bin/bash\nif [ "$1" = -r ] ; then exit 1 ; fi\nshift ; echo "$*" >> ${log}\n`, { mode: 0o755 });
+  const enc = (o: Record<string, string>) => Buffer.from(Object.entries(o).map(([k, v]) => `${k}=${Buffer.from(v).toString('base64')}`).join('\n') + '\n').toString('base64');
+  const run = (payload: Record<string, string>) => {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync('bash', [path.join(PKG, 'scripts', 'nextcloud-site.sh')], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SITE_VERBS: 'configure', SITE_PAYLOAD: enc(payload), SITE_ROOT: '/app' } });
+    return { r, occ: fs.readFileSync(log, 'utf8') };
+  };
+  let { r, occ } = run({ HOST: '127.0.0.1', URL: 'http://127.0.0.1:43210', MAIL_HOST: 'mail' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(occ, /^--no-interaction --no-ansi config:system:set overwrite\.cli\.url --value=http:\/\/127\.0\.0\.1:43210$/m);
+  assert.match(occ, /config:system:delete overwriteprotocol/);
+  assert.doesNotMatch(occ, /overwriteprotocol --value=https/);
+  assert.match(occ, /mail_smtphost --value=mail$/m);
+  assert.doesNotMatch(occ, /memcache\.local/);
+  assert.match(r.stdout, /No APCu in this PHP/);
+  assert.match(r.stdout, /Configured for http:\/\/127\.0\.0\.1:43210\./);
+  ({ r, occ } = run({ HOST: 'site1.ddev.site' }));
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(occ, /overwrite\.cli\.url --value=https:\/\/site1\.ddev\.site$/m, 'DDEV\'s address as before');
+  assert.match(occ, /overwriteprotocol --value=https$/m);
+  assert.match(occ, /mail_smtphost --value=127\.0\.0\.1$/m);
+});

@@ -11,8 +11,18 @@
 # daemon of the web container runs its background jobs (cron.php every five minutes). Only the apps the release
 # bundles: no app store, no account anywhere.
 #
-# DDEV has no project type for Nextcloud, so a site of this plugin is recognised by a file
-# (.ddev/config.nextcloud.yaml, written by the builder), and four names are the ones the core's tools look for:
+# The runtimes: the workspace is container-based (DDEV by default), and a site is built on DDEV, or with --runtime on
+# Docker Compose, Podman, Kubernetes, Lando or Docksal. The builder keeps calling `ddev <verb>`, which the core's
+# runtime layer (fun-runtime.sh) gives its meaning there, with its php stack (Apache, PHP, MariaDB `db`/`db`/`db` on
+# the host `db`, Mailpit on the host `mail`). On DDEV the build is what it always was, command for command. Off DDEV:
+# the address and the mailbox are the runtime's (rt_url, rt_mail_url), the PHP settings and the background jobs go
+# through the layer (rt_php_ini, rt_daemon), the project is claimed (rt_claim nextcloud), the site script is told
+# where the project is in the web container (/app on Lando, /var/www on Docksal), and the local memory cache is APCu
+# only where the web container's PHP has it.
+#
+# DDEV has no project type for Nextcloud, so a site of this plugin is recognised by a file on DDEV
+# (.ddev/config.nextcloud.yaml, written by the builder) and by its claim elsewhere (`platform: nextcloud` in the
+# x-webship block), and four names are the ones the core's tools look for:
 #   set_nextcloud_users          the default accounts                (cmd-tools-add-users.sh <project> nextcloud)
 #   add_nextcloud_users          create them with occ                (the same tool, and --add-users of the builder)
 #   cancel_nextcloud_users       delete them                         (cmd-tools-cancel-users.sh <project> nextcloud)
@@ -46,8 +56,37 @@ function set_nextcloud_users() {
   user_user_role='' ;
 }
 
-# Is this folder a Nextcloud site of this plugin? The builder leaves .ddev/config.nextcloud.yaml in it.
+# The runtime of the project in this folder, or of a new build (--runtime, else the workspace's setting, else DDEV).
+# A core without the runtime layer has DDEV only.
+function nextcloud_runtime() {
+  if declare -f runtime_of > /dev/null ; then runtime_of "$@" ; else echo 'ddev' ; fi
+}
+
+# The address of the site in this folder: https://<name>.ddev.site on DDEV, the runtime's own elsewhere. Asked after
+# `ddev config`.
+function nextcloud_url() {
+  if declare -f rt_url > /dev/null ; then rt_url "$@" ; else echo "https://${PROJECT_NAME}.ddev.site" ; fi
+}
+
+# The mailbox of the site's mail: DDEV's Mailpit at its port 8026, the runtime's own elsewhere.
+function nextcloud_mail_url() {
+  if declare -f rt_mail_url > /dev/null ; then rt_mail_url "$@" ; else echo "https://${PROJECT_NAME}.ddev.site:8026" ; fi
+}
+
+# Where the project is in the web container, for the site script: /var/www/html on DDEV, Docker Compose, Podman and
+# Kubernetes, /app on Lando, /var/www on Docksal.
+function nextcloud_container_root() {
+  case "$(nextcloud_runtime "$@")" in
+    lando) echo /app ;;
+    docksal) echo /var/www ;;
+    *) echo /var/www/html ;;
+  esac
+}
+
+# Is this folder a Nextcloud site of this plugin? On DDEV the builder leaves .ddev/config.nextcloud.yaml in it; on
+# another runtime it claims the project (`platform: nextcloud` in the x-webship block).
 function nextcloud_is_project() {
+  if declare -f rt_is_platform > /dev/null ; then rt_is_platform "$1" nextcloud ; return $? ; fi
   [ -f "$1/.ddev/config.nextcloud.yaml" ] ;
 }
 
@@ -64,7 +103,7 @@ function nextcloud_enter_project() {
     return 1 ;
   fi
   if ! nextcloud_is_project "${project_path}" ; then
-    echo "${doc_name}/${PROJECT_NAME} is not a Nextcloud project of this plugin (it has no .ddev/config.nextcloud.yaml)." ;
+    echo "${doc_name}/${PROJECT_NAME} is not a Nextcloud project of this plugin (built by cmd-nextcloud-project.sh)." ;
     return 1 ;
   fi
   cd "${project_path}" || return 1 ;
@@ -88,8 +127,11 @@ function nextcloud_site() {
     echo "nextcloud-site.sh is not in ${WORKSPACE_SCRIPTS}/plugins/nextcloud: install the plugin (plugins.sh --install nextcloud)." ;
     return 1 ;
   fi
+  # Where the project is in the web container, said only where it is not DDEV's /var/www/html (Lando, Docksal).
+  local root ; root="$(nextcloud_container_root)" ;
+  local at="" ; [ "${root}" != /var/www/html ] && at="SITE_ROOT='${root}' " ;
   { printf "SITE_PAYLOAD='%s'\n" "$(nextcloud_payload "$@")"; cat "${script}"; } \
-    | ddev exec "SITE_VERBS='${verbs}' bash -s" ;
+    | ddev exec "${at}SITE_VERBS='${verbs}' bash -s" ;
 }
 
 # The default accounts (the list set_nextcloud_users loads) as the site script takes them: one line each,
@@ -143,6 +185,30 @@ web_extra_daemons:
 YAMLEOF
 }
 
+# The same on another runtime than DDEV, through the core's layer: the PHP settings (rt_php_ini) and the background
+# jobs (rt_daemon, a task beside the web server, run from the project's root in the web container, wherever that is).
+# DDEV's own files are not written: they would make the project a DDEV one.
+function nextcloud_write_runtime_config() {
+  local project_path="$1" ;
+  printf '%s\n' '; The PHP settings of the file server (written by the Nextcloud builder of the workspace).' \
+    'apc.enable_cli = 1' 'memory_limit = 1024M' 'upload_max_filesize = 512M' 'post_max_size = 512M' \
+    | rt_php_ini nextcloud "${project_path}" || return 1 ;
+  mkdir -p "${project_path}/.webship" || return 1 ;
+  cat > "${project_path}/.webship/nextcloud-cron.sh" <<'CRONEOF'
+#!/usr/bin/env bash
+# The background jobs of the file server: cron.php every five minutes, once the site is installed. Written by the
+# Nextcloud builder of the workspace; run from the project's root in the web container.
+cd "$(dirname "$0")/.." || exit 1
+while true; do
+  if grep -qs "'installed' => true" nextcloud/config/config.php; then
+    php -f nextcloud/cron.php >> /tmp/nextcloud-cron.log 2>&1
+  fi
+  sleep 300
+done
+CRONEOF
+  rt_daemon nextcloud-cron "bash .webship/nextcloud-cron.sh" "${project_path}" || return 1 ;
+}
+
 # The release the site runs, as its own version.php says it.
 function nextcloud_version() {
   sed -n "s/^\$OC_VersionString = '\(.*\)';/\1/p" "${WORKSPACE_ROOT}/${doc_name}/${PROJECT_NAME}/nextcloud/version.php" 2>/dev/null | head -n 1 ;
@@ -152,7 +218,16 @@ function nextcloud_version() {
 # account as the administrator and the settings for testing; with --add-users the default accounts.
 function nextcloud_build() {
   trim_project_name ;
-  local base_url="https://${PROJECT_NAME}.ddev.site" ;
+  local base_url runtime ;
+  runtime="$(nextcloud_runtime)" ;
+  if [ "${RUNTIME:-_none_}" != '_none_' ] && [ "${RUNTIME}" != "${runtime}" ] ; then
+    echo "--runtime ${RUNTIME} needs a Webship Workspace with the container runtimes (webship/workspace#694): update the workspace, or build on DDEV." ;
+    exit 1 ;
+  fi
+  if [ "${runtime}" != 'ddev' ] && ! { declare -f rt_claim > /dev/null && declare -f rt_php_ini > /dev/null && declare -f rt_daemon > /dev/null ; } ; then
+    echo "A Nextcloud site on ${runtime} needs a Webship Workspace whose runtime layer has rt_php_ini and rt_daemon (webship/workspace#825): update the workspace, or build on DDEV." ;
+    exit 1 ;
+  fi
   local version="${NEXTCLOUD_VERSION:-${site_nextcloud_version:-${NEXTCLOUD_DEFAULT_VERSION}}}" ;
   local php_version="${PHP_VERSION:-${site_php_version:-${NEXTCLOUD_DEFAULT_PHP}}}" ;
   local project_path="${WORKSPACE_ROOT}/${doc_name}/${PROJECT_NAME}" ;
@@ -182,7 +257,7 @@ function nextcloud_build() {
 
   # A project of the same name goes first, with its database.
   drop_database ;
-  rm -rf "${PROJECT_NAME}" ;
+  rm -rf "${PROJECT_NAME:?}" ;
   mkdir -p "${PROJECT_NAME}" ;
   cd "${project_path}" || exit 1 ;
 
@@ -190,7 +265,14 @@ function nextcloud_build() {
   # the Node.js of the workspace for a test suite run in the web container.
   ddev config --project-type=php --docroot=nextcloud --webserver-type=apache-fpm --php-version="${php_version}" \
     --project-name=${PROJECT_NAME} --nodejs-version=$(ddev_nodejs_version) < /dev/null || exit 1 ;
-  nextcloud_write_config "${project_path}" "${version}" || exit 1 ;
+  if [ "${runtime}" = 'ddev' ] ; then
+    nextcloud_write_config "${project_path}" "${version}" || exit 1 ;
+  else
+    rt_claim nextcloud "${project_path}" || { echo "The project could not be marked as a Nextcloud site (rt_claim)." ; exit 1 ; } ;
+    nextcloud_write_runtime_config "${project_path}" || { echo "The PHP settings and the background jobs could not be written (rt_php_ini, rt_daemon)." ; exit 1 ; } ;
+  fi
+  # The address is the runtime's to say, once the project is configured: never a written ddev.site off DDEV.
+  base_url="$(nextcloud_url)" ;
 
   echo "Starting the project." ;
   ddev_up start -y < /dev/null || exit 1 ;
@@ -201,14 +283,21 @@ function nextcloud_build() {
   if [ "${INSTALL}" == 'yes' ] ; then
     echo "Installing it, with the workspace account ${account_name} as its administrator." ;
     local ADMIN_USER="${account_name}" ADMIN_PASSWORD="${account_pass}" ADMIN_EMAIL="${account_mail:-${account_name}@example.com}" HOST="${PROJECT_NAME}.ddev.site" ;
-    nextcloud_site "install configure" ADMIN_USER ADMIN_PASSWORD ADMIN_EMAIL HOST || { echo "The installer did not finish." ; exit 1 ; } ;
+    if [ "${runtime}" = 'ddev' ] ; then
+      nextcloud_site "install configure" ADMIN_USER ADMIN_PASSWORD ADMIN_EMAIL HOST || { echo "The installer did not finish." ; exit 1 ; } ;
+    else
+      # The runtime's address (plain http on a port, or Docksal's host name) and the stack's mail service.
+      local URL="${base_url}" MAIL_HOST='mail' ;
+      HOST="${base_url#*://}" ; HOST="${HOST%%/*}" ; HOST="${HOST%%:*}" ;
+      nextcloud_site "install configure" ADMIN_USER ADMIN_PASSWORD ADMIN_EMAIL HOST URL MAIL_HOST || { echo "The installer did not finish." ; exit 1 ; } ;
+    fi
     if [ "${ADD_USERS}" == 'yes' ] ; then
       set_nextcloud_users ;
       add_nextcloud_users || exit 1 ;
       users=() ;
     fi
     echo "${doc_name} ${PROJECT_NAME} has been installed: Nextcloud $(nextcloud_version)." ;
-    echo "The site: ${base_url} · its mail: ${base_url}:8026 · its administrator: ${account_name}" ;
+    echo "The site: ${base_url} · its mail: $(nextcloud_mail_url) · its administrator: ${account_name}" ;
   else
     echo "${doc_name} ${PROJECT_NAME} is ready, not installed: Nextcloud $(nextcloud_version) at ${base_url} shows its installer." ;
     echo "Build it again with --install (and --add-users) to install it with the workspace account as its administrator." ;
@@ -299,8 +388,8 @@ function nextcloud_occ_tool() {
     nextcloud_site empty USERNAMES ;
   else
     echo "${doc_name}/${PROJECT_NAME}: Nextcloud $(nextcloud_version)" ;
-    echo "  the site:  https://${PROJECT_NAME}.ddev.site" ;
-    echo "  its mail:  https://${PROJECT_NAME}.ddev.site:8026" ;
+    echo "  the site:  $(nextcloud_url)" ;
+    echo "  its mail:  $(nextcloud_mail_url)" ;
     echo "  its administrator: ${account_name}" ;
     echo "" ;
     local USERNAMES ;
@@ -338,10 +427,13 @@ function testing_configure_nextcloud() {
     registry="${registry}${user}|${!user_name}|${!user_mail}|${!user_password}|${!user_display:-${!user_name}}"$'\n' ;
   done
 
-  local site_name ;
-  site_name="$(sed -n 's/^name:[[:space:]]*"\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}[[:space:]]*$/\1/p' "${project_path}/.ddev/config.yaml" | head -n 1)" ;
+  local site_name address ;
+  site_name="$(sed -n 's/^name:[[:space:]]*"\{0,1\}\([A-Za-z0-9._-]*\)"\{0,1\}[[:space:]]*$/\1/p' "${project_path}/.ddev/config.yaml" 2>/dev/null | head -n 1)" ;
+  address="https://${site_name:-${PROJECT_NAME}}.ddev.site" ;
+  # Off DDEV the core's testing setup hands the suite the site's address as LAUNCH_URL; the fallback is the runtime's.
+  [ "$(nextcloud_runtime "${project_path}")" != 'ddev' ] && address="$(nextcloud_url "${project_path}")" ;
 
-  python3 - "${project_path}" "${NEXTCLOUD_STEPS_PACKAGE}" "${NEXTCLOUD_STEPS_VERSION}" 'NEXTCLOUD' "${registry}" "https://${site_name:-${PROJECT_NAME}}.ddev.site" <<'PYEOF' || return 1
+  python3 - "${project_path}" "${NEXTCLOUD_STEPS_PACKAGE}" "${NEXTCLOUD_STEPS_VERSION}" 'NEXTCLOUD' "${registry}" "${address}" <<'PYEOF' || return 1
 import json, re, sys
 
 project, pack, version, prefix, registry, address = sys.argv[1:7]
@@ -441,6 +533,6 @@ PYEOF
   if nextcloud_is_installed "${project_path}" && ( cd "${project_path}" && add_nextcloud_users > /dev/null 2>&1 ) ; then
     echo "  the default accounts are on the site (${users[*]})" ;
   elif nextcloud_is_installed "${project_path}" ; then
-    echo "  The default accounts could not be written: is the project running (ddev start in ${project_path})?" ;
+    echo "  The default accounts could not be written: is the project running (Start in its row of the dashboard)?" ;
   fi
 }
