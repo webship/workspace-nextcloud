@@ -1,0 +1,10 @@
+[
+  "--install --add-users` from a sites folder (dev, test, sandboxes, demos):",
+  "\"` runs the server's own command-line tool (occ) in the web container,",
+  "` says what the server is; `--occ \"",
+  "` sets up webship-js with the Nextcloud step pack; `--run` runs the suite.",
+  "`bash cmd-nextcloud-project.sh",
+  "`bash cmd-tools-nextcloud-occ.sh",
+  "`bash cmd-tools-testing.sh",
+  "installed with its own installer (occ maintenance:install) on the project's database, at https://"
+]
