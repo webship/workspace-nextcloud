@@ -1,5 +1,9 @@
 # @webship.co/workspace-nextcloud
 
+<!-- links:start -->
+**Links:** [npm](https://www.npmjs.com/package/@webship.co/workspace-nextcloud) · [GitHub](https://github.com/webship/workspace-nextcloud) · [Issues](https://github.com/webship/workspace-nextcloud/issues) · [Releases](https://github.com/webship/workspace-nextcloud/releases) · [Docs](https://webship.co/docs/webship-workspace/1.0.x/plugins/nextcloud) · [Webship Workspace](https://webship.co/docs/webship-workspace/1.0.x)
+<!-- links:end -->
+
 Nextcloud for the [Webship Workspace](https://github.com/webship/workspace) dashboard: a builder that makes a real
 Nextcloud file and collaboration server in containers (the release tarball, its SHA-256 sum checked, installed with
 its own installer on the project's database, with only the apps the release bundles), a tool for the server's own
@@ -17,7 +21,7 @@ It is made from the reference platform plugin, `@webship.co/workspace-wordpress`
 Moodle plugin runs its learning site: a project of DDEV type `php`, the release package unpacked by the build and
 installed with the platform's own command-line installer.
 
-## Use it
+## Install
 
 ```bash
 cd ~/workspace
@@ -26,6 +30,8 @@ bash core/scripts/plugins.sh --activate nextcloud --with-needs                  
 bash core/scripts/plugins.sh --install nextcloud                                       # commands, functions, args, AI items
 bash core/scripts/plugins.sh --configure nextcloud                                     # nothing to configure: it has no settings file
 ```
+
+Or the same steps with the core's command line, from the workspace: `webship-workspace plugin require nextcloud --with-needs`, then `plugin activate`, `plugin install` (and `plugin configure`) with the same name.
 
 The same four steps are buttons on the dashboard's **Settings → Plugins** page. `--install` is idempotent.
 `--uninstall` removes what it placed; an AI item you edited stays. `--remove nextcloud` then takes the package out of
@@ -132,6 +138,18 @@ for command. Off DDEV:
 | DDEV (the default) | Yes |
 | Docker Compose (`--runtime docker`) | The plugin's CI builds a site on it (`featuresSite`, with `--install --add-users`) and runs `features/nextcloud-runtimes.feature` against it on the dashboard |
 | Podman, Kubernetes, Lando, Docksal | Taken by the builder; not yet run with it |
+
+## Users and roles
+
+The accounts the plugin makes on a site, the ones a scenario signs in as, each with a real role of Nextcloud (the build makes them with its own tools).
+
+| User | Role in Nextcloud | What they can do |
+| --- | --- | --- |
+| `administrator` | group admin | Everything |
+| `user` | (no group) | Files, shares, settings |
+| `editor` | (no group) | Receives shares from user |
+
+Roles as Nextcloud documents them: https://docs.nextcloud.com/server/latest/admin_manual/configuration_user/user_configuration.html
 
 ## The commands
 
